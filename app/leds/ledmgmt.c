@@ -39,6 +39,14 @@ void led_request()
 static bool led_update;
 #endif
 
+/* Set from ISR context (PLTRST#), consumed by the LED thread. */
+static atomic_t led_reset_pending;
+
+/* manage_power_led() breathing state; file scope so a reset can clear it */
+static uint16_t breathe_level;
+static uint16_t breathe_countup = 1;
+static bool breathe_handed_off;
+
 /*
  * Front-panel power LED selection.
  *
@@ -149,7 +157,7 @@ static bool fru_is_netgate(void)
 
 /*
  * Resolve which RGB node is the power LED and map it to its led_tbl index, so
- * the OS-handoff gate in manage_local_leds() watches the same physical LED the
+ * the OS-handoff gate in manage_power_led() watches the same physical LED the
  * EC breathes on.
  *
  * host_power_idx is the index the host uses to mean "the power LED": ACPI is
@@ -302,23 +310,53 @@ void host_update_led_ownership(uint8_t idx)
 	}
 }
 
+void ledmgmt_request_reset(void)
+{
+	atomic_set(&led_reset_pending, 1);
+#ifdef CONFIG_SMCHOST_EVENT_DRIVEN_TASK
+	led_request();
+#endif
+}
+
 /*
- * Drop all host LED ownership, handing the LEDs back to the EC.
+ * Return every LED to its power-on state: no host ownership, color 0,
+ * brightness 0, no blink, no pending host updates, PWM output 0. The power
+ * LED breathing ramp also restarts from 0.
  *
- * Ownership is otherwise set-only: nothing clears it on reset, and the OS sends
- * no DISABLE_ACPI on reboot or poweroff, so without this the very first
- * SLCM.RSET() would own the power LED for the rest of the EC's uptime. Every
- * later boot would then skip the EC's boot indication and sit on whatever color
- * was last programmed.
+ * Runs in the LED thread only (never from the eSPI ISR), so it cannot race
+ * manage_leds()/manage_power_led() on led_tbl or on the PWM registers.
  *
  * Called on PLTRST# assertion, which covers both a warm reboot and the reset
  * that precedes any cold boot, so the boot indication runs on every host boot.
  */
-void host_clear_all_led_ownership(void)
+static void ledmgmt_reset_all(void)
 {
-	for (uint8_t i = 0; i < max_led_dev; i++) {
-		led_tbl[i].owned = 0;
+	static const uint8_t no_color[3] = { 0, 0, 0 };
+
+	for (uint8_t idx = 0; idx < max_led_dev; idx++) {
+		led_tbl[idx].owned = 0;
+		led_tbl[idx].color = 0;
+		led_tbl[idx].brightness = 0;
+		led_tbl[idx].on = 0;
+		led_tbl[idx].off = 0;
+		led_tbl[idx].update_color = 0;
+		led_tbl[idx].update_brightness = 0;
+		led_tbl[idx].update_blink = 0;
+
+		if (led_tbl[idx].rgb) {
+			led_set_color(led_tbl[idx].dev, 0, 3, no_color);
+		}
+		led_off(led_tbl[idx].dev, 0);
 	}
+
+#ifndef CONFIG_SMCHOST_EVENT_DRIVEN_TASK
+	led_update = 0;
+#endif
+	breathe_level = 0;
+	breathe_countup = 1;
+	breathe_handed_off = false;
+
+	LOG_INF("All LEDs reset (color/brightness/blink/PWM = 0)");
 }
 
 void host_update_led_color(uint8_t idx, uint16_t greenblue, uint16_t red)
@@ -479,11 +517,8 @@ static int color_table[] = {
  * breath is ~1 s. Step `level` by more than 1, or only every Nth tick, to slow
  * it down.
  */
-static void manage_local_leds(void)
+static void manage_power_led(void)
 {
-	static uint16_t level = 0;
-	static uint16_t countup = 1;
-	static bool handed_off;
 	const struct device *led_pwm_mc = power_led;
 	int err;
 	int color_choice;
@@ -504,16 +539,16 @@ static void manage_local_leds(void)
 		 * reached; manage_leds() then applies the host's own color and
 		 * brightness. Re-armed below if control ever comes back.
 		 */
-		if (!handed_off) {
+		if (!breathe_handed_off) {
 			led_set_brightness(led_pwm_mc, 0, 0);
-			level = 0;
-			countup = 1;
-			handed_off = true;
+			breathe_level = 0;
+			breathe_countup = 1;
+			breathe_handed_off = true;
 			LOG_INF("power LED handed off to host");
 		}
 		return;
 	}
-	handed_off = false;
+	breathe_handed_off = false;
 
 	/*
 	 * Boot window, standard SKU: legacy solid amber, unchanged. Only Netgate
@@ -537,19 +572,19 @@ static void manage_local_leds(void)
 	colors[2] = color_table[color_choice] & 0xFF;
 
 	led_set_color(led_pwm_mc, 0, 3, colors);
-	err = led_set_brightness(led_pwm_mc, 0, level);
+	err = led_set_brightness(led_pwm_mc, 0, breathe_level);
 	if (err)
 		return;
 
-	if (countup)
-		level++;
+	if (breathe_countup)
+		breathe_level++;
 	else
-		level--;
+		breathe_level--;
 
-	if (level == 100)
-		countup = 0;
-	else if (level == 0)
-		countup = 1;
+	if (breathe_level == 100)
+		breathe_countup = 0;
+	else if (breathe_level == 0)
+		breathe_countup = 1;
 }
 
 void ledmgmt_thread(void *p1, void *p2, void *p3)
@@ -573,11 +608,17 @@ void ledmgmt_thread(void *p1, void *p2, void *p3)
 	while (true) {
 #ifndef CONFIG_SMCHOST_EVENT_DRIVEN_TASK
 		k_msleep(normal_period);
-		manage_local_leds();
+		if (atomic_cas(&led_reset_pending, 1, 0)) {
+			ledmgmt_reset_all();
+		}
+		manage_power_led();
 		manage_leds();
 #else
-		manage_local_leds();
+		manage_power_led();
 		k_sem_take(&led_lock, Z_TIMEOUT_MS(5));
+		if (atomic_cas(&led_reset_pending, 1, 0)) {
+			ledmgmt_reset_all();
+		}
 		manage_leds();
 #endif
 	}
