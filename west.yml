@@ -13,7 +13,7 @@ manifest:
   projects:
     - name: zephyr
       repo-path: zephyr-silicom
-      revision: 5ad3e2f872166118862cec7dc75b9bb56bb09dc2
+      revision: fb6c09a67b5550241e887215fa75f8a25fbc20ad
       path: zephyr
       west-commands: scripts/west-commands.yml
     - name: hal_microchip
