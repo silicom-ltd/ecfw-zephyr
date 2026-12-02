@@ -13,8 +13,17 @@
 
 #define SENS_DTYPE_INTEG 0
 #define SENS_DTYPE_FLOAT 1
+/*
+ * Signed 16-bit value in 0.01 units (0x8000 = no reading); the 6
+ * multiplier bits carry the slot's HWMON_STS_REASON_* code instead.
+ * Needs CONFIG_LOM_MGMT_LARGE_SENSOR_VALUE (2-bit type field).
+ */
+#define SENS_DTYPE_SFIX_CENTI 2
 
-#define HWMON_SDATA_MUL_OFF 7
+/* Field offsets in a hwmon_sdata slot, in 16-bit units */
+#define HWMON_SDATA_MUL_OFF  7
+#define HWMON_SDATA_STS_OFF  8
+#define HWMON_SDATA_TYPE_OFF 10
 
 struct hwmon_sram_entry_desc {
 	uint16_t          entry_idx;

@@ -6,6 +6,7 @@
  */
 
 
+#include <stdlib.h>
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <soc.h>
@@ -17,6 +18,8 @@
 #include <zephyr/drivers/adc/voltage_divider.h>
 #include <zephyr/drivers/adc/current_sense_amplifier.h>
 #include <zephyr/pm/device_runtime.h>
+#include <zephyr/sys/barrier.h>
+#include <stddef.h>
 #include "hwmon.h"
 #include "board_config.h"
 #include "peci_hub.h"
@@ -377,12 +380,115 @@ int peci_temp_init(void)
 	return 0;
 }
 
+BUILD_ASSERT(offsetof(struct hwmon_sram, peci_sdata) == 0x300, "PECI slot moved");
+BUILD_ASSERT(offsetof(struct hwmon_sdata, mon_sts) == 0x10, "hwmon_sdata layout");
+BUILD_ASSERT(offsetof(struct hwmon_sdata, type) == 0x14, "hwmon_sdata layout");
+BUILD_ASSERT(offsetof(struct hwmon_sdata, seq) == 0x16, "hwmon_sdata layout");
+#if defined(CONFIG_LOM_MGMT_PROC) && !defined(CONFIG_LOM_MGMT_LARGE_SENSOR_VALUE)
+#error "PECI slot format needs CONFIG_LOM_MGMT_LARGE_SENSOR_VALUE (signed sensor record type)"
+#endif
+
+/*
+ * sensor_value to 0.01 C. Returns false if it doesn't fit the slot
+ * (-327.67 to +327.67 C; 0x8000 is reserved for HWMON_TEMP_NONE).
+ */
+static bool peci_temp_to_centi(const struct sensor_value *val, int16_t *centi)
+{
+	/* val1 and val2 carry the same sign (sensor_value convention) */
+	int64_t c = (int64_t)val->val1 * 100 + val->val2 / 10000;
+
+	if (c < -32767 || c > 32767) {
+		return false;
+	}
+	*centi = (int16_t)c;
+
+	return true;
+}
+
+/*
+ * Writes the CPU PECI slot (EMI 0x300, format in hwmon.h at
+ * HWMON_SDATA_TYPE_PECI) read by the host driver and, through LOM-MGMT, the
+ * BMC. This copy doesn't feed the fans; they use the LM75 target.
+ *
+ * Only the peci_monitor thread calls this. The host reads the window byte by
+ * byte at any time, so updates follow seq (odd while writing). LOM-MGMT reads
+ * it from another cooperative thread, which can't run in the middle of this.
+ */
+static void peci_slot_publish(bool valid, uint8_t reason, int16_t temp)
+{
+	volatile struct hwmon_sdata *s = &hwmon_data->peci_sdata;
+	struct sensor_value tjmax;
+	int16_t crit = HWMON_TEMP_NONE;
+
+	/* x86_peci_temp reports TjMax as the upper threshold once it has read it */
+	if (sensor_attr_get(peci_cpu_temp_dev, SENSOR_CHAN_DIE_TEMP,
+			    SENSOR_ATTR_UPPER_THRESH, &tjmax) == 0 &&
+	    !peci_temp_to_centi(&tjmax, &crit)) {
+		crit = HWMON_TEMP_NONE;
+	}
+
+	if (s->type != HWMON_SDATA_TYPE_PECI) {
+		/* First write since the window was mapped: set up the slot, type last */
+		s->seq = 0;
+		s->mon_in = 0;
+		s->mon_max = (uint16_t)HWMON_TEMP_NONE;
+		s->mon_crit = (uint16_t)HWMON_TEMP_NONE;
+		s->mon_hyst = 0;
+		s->mon_min = (uint16_t)HWMON_TEMP_NONE;
+		s->mon_alarm = 0;
+		s->mon_target = 0;
+		s->multiplier = 0;
+		s->mon_sts = 0;
+		s->mon_cfg = 0;
+		barrier_dmem_fence_full();
+		s->type = HWMON_SDATA_TYPE_PECI;
+	}
+
+	s->seq = s->seq + 1;	/* odd: update in progress */
+	barrier_dmem_fence_full();
+
+	if (valid) {
+		int16_t max = (int16_t)s->mon_max;
+		int16_t min = (int16_t)s->mon_min;
+
+		s->mon_in = (uint16_t)temp;
+		if (max == HWMON_TEMP_NONE || temp > max) {
+			s->mon_max = (uint16_t)temp;
+		}
+		if (min == HWMON_TEMP_NONE || temp < min) {
+			s->mon_min = (uint16_t)temp;
+		}
+	} else {
+		s->mon_in = 0;
+	}
+	s->mon_crit = (uint16_t)crit;
+	s->mon_sts = (valid ? HWMON_STS_VALID : 0) |
+		     ((reason << HWMON_STS_REASON_POS) & HWMON_STS_REASON_MASK);
+
+	barrier_dmem_fence_full();
+	s->seq = s->seq + 1;	/* even: done */
+}
+
+/* Maps a sensor error to the slot's reason code */
+static uint8_t peci_err_reason(int err)
+{
+	switch (err) {
+	case -EAGAIN:
+		return HWMON_STS_REASON_HOST_OFF;
+	case -ENODEV:
+		return HWMON_STS_REASON_NOT_READY;
+	case -EBADMSG:
+		/* Error-code reply 0x8000-0x81FF or bad FCS (x86_peci_temp) */
+		return HWMON_STS_REASON_BAD_REPLY;
+	default:
+		return HWMON_STS_REASON_BUS_ERROR;
+	}
+}
+
 void peci_temp_update(void)
 {
 	struct sensor_value temp;
-	volatile struct hwmon_peci *pdata;
-	unsigned int temp_val;
-	int multiplier;
+	int16_t centi;
 	int err;
 
 	if (hwmon_data == NULL) {
@@ -394,15 +500,18 @@ void peci_temp_update(void)
 	err = pm_device_runtime_get(peci_cpu_temp_dev);
 	if (err == -EAGAIN) {
 		LOG_DBG("PECI CPU temp skipped, host power off");
+		peci_slot_publish(false, HWMON_STS_REASON_HOST_OFF, 0);
 		return;
 	} else if (err) {
 		LOG_WRN("PECI CPU temp resume failed: %d", err);
+		peci_slot_publish(false, HWMON_STS_REASON_BUS_ERROR, 0);
 		return;
 	}
 #else
 	if (pwrseq_system_state() != SYSTEM_S0_STATE) {
 		LOG_DBG("PECI CPU temp skipped, system state %d != SYSTEM_S0_STATE",
 			pwrseq_system_state());
+		peci_slot_publish(false, HWMON_STS_REASON_HOST_OFF, 0);
 		return; // PECI only responds to the CPU while it's powered
 	}
 #endif
@@ -412,24 +521,22 @@ void peci_temp_update(void)
 		err = sensor_channel_get(peci_cpu_temp_dev, SENSOR_CHAN_DIE_TEMP, &temp);
 	(void)pm_device_runtime_put(peci_cpu_temp_dev);
 	if (err) {
+		/* Includes -EBADMSG: the sensor's safe value is not a reading */
 		LOG_WRN("PECI CPU temp read failed: %d", err);
+		peci_slot_publish(false, peci_err_reason(err), 0);
 		return;
 	}
-	LOG_DBG("PECI CPU temp: %d.%03d C", temp.val1, temp.val2);
+	LOG_DBG("PECI CPU temp: %s%d.%06d C",
+		(temp.val1 < 0 || temp.val2 < 0) ? "-" : "",
+		abs(temp.val1), abs(temp.val2));
 
-	multiplier = 0;
-	temp_val = (temp.val1 * 1000) + (temp.val2 / 1000);
-	while (temp_val & 0xFFFF0000) {
-		temp_val >>= 1;
-		if (!multiplier)
-			multiplier = 1;
-		else
-			multiplier <<= 1;
+	if (!peci_temp_to_centi(&temp, &centi)) {
+		LOG_WRN("PECI CPU temp %d C out of range", temp.val1);
+		peci_slot_publish(false, HWMON_STS_REASON_BAD_REPLY, 0);
+		return;
 	}
 
-	pdata = &hwmon_data->peci;
-	pdata->peci_in = temp_val;
-	pdata->multiplier = multiplier;
+	peci_slot_publish(true, HWMON_STS_REASON_OK, centi);
 }
 
 #elif defined(CONFIG_PECI_OVER_ESPI_ENABLE)
