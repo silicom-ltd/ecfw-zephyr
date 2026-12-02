@@ -338,13 +338,13 @@ static void init_led_devices(void)
 #endif
 #if DT_NODE_HAS_STATUS(DT_GPIO_LED_INST(0), okay)
 	led_tbl[i].dev = DEVICE_DT_GET(DT_GPIO_LED_INST(0));
-	LOG_ERR("################# GPIO_LED 0 detected ######################");
+	LOG_DBG("GPIO_LED 0 detected");
 	led_off(led_tbl[i].dev, 0);
 	i++;
 #endif
 #if DT_NODE_HAS_STATUS(DT_GPIO_LED_INST(1), okay)
 	led_tbl[i].dev = DEVICE_DT_GET(DT_GPIO_LED_INST(1));
-	LOG_ERR("################# GPIO_LED 1 detected ######################");
+	LOG_DBG("GPIO_LED 1 detected");
 	led_off(led_tbl[i].dev, 0);
 	i++;
 #endif
