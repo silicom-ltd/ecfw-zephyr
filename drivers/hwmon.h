@@ -90,7 +90,38 @@ struct hwmon_sdata {
 	uint16_t mon_sts;	/* 0x10*/
 	uint16_t mon_cfg;	/* 0x12 */
 	uint16_t type;		/* 0x14 */
+	uint16_t seq;		/* 0x16 update counter, see HWMON_SDATA_TYPE_PECI */
 } __attribute__ ((packed, aligned(32)));
+
+/*
+ * CPU PECI temperature slot (EMI 0x300) as a struct hwmon_sdata, used when
+ * the x86-peci-temp sensor driver is in the build (Cadiz):
+ *  mon_in, mon_max, mon_min, mon_crit: signed 16-bit, 0.01 C units
+ *    (-327.67 to +327.67 C), stored in the u16 fields as two's complement.
+ *    mon_in is 0 unless mon_sts has HWMON_STS_VALID. mon_max/mon_min are the
+ *    highest/lowest valid reading since the slot was set up, mon_crit is
+ *    TjMax; HWMON_TEMP_NONE (0x8000) = no value yet.
+ *  multiplier: always 0. hyst, alarm, target, cfg: 0, reserved.
+ *  mon_sts: HWMON_STS_VALID and a HWMON_STS_REASON_* code.
+ *  type: HWMON_SDATA_TYPE_PECI. EC images up to 6.7 use struct hwmon_peci
+ *    here and leave this offset 0, so readers use it to tell the formats
+ *    apart.
+ *  seq: incremented before and after every update (odd = update in
+ *    progress). A reader accepts a snapshot only if seq was even and the
+ *    same before and after it read the other fields.
+ * Full spec for host-side readers: EC_PECI_SLOT_SPEC.md in the Cadiz
+ * platform driver tree.
+ */
+#define HWMON_SDATA_TYPE_PECI		6	/* Linux hwmon temp type: Intel PECI */
+#define HWMON_TEMP_NONE			((int16_t)0x8000)
+#define HWMON_STS_VALID			(1u << 0)
+#define HWMON_STS_REASON_POS		4
+#define HWMON_STS_REASON_MASK		(0xFu << HWMON_STS_REASON_POS)
+#define HWMON_STS_REASON_OK		0
+#define HWMON_STS_REASON_HOST_OFF	1	/* host not in S0 */
+#define HWMON_STS_REASON_NOT_READY	2	/* sensor not ready (TjMax not read yet) */
+#define HWMON_STS_REASON_BUS_ERROR	3	/* PECI transfer, FCS or resume error */
+#define HWMON_STS_REASON_BAD_REPLY	4	/* CPU replied with an error or invalid value */
 
 struct hwmon_peci {
 	uint16_t peci_in;	/* 0x0, degrees C resolution */
@@ -121,7 +152,12 @@ struct hwmon_pdata {
 struct hwmon_sram {
 	uint8_t rsvd[0x100];
 	struct hwmon_sdata mon[16];
-	struct hwmon_peci peci;
+	union {
+		/* Intel peci_hub.c path (CONFIG_PECI_OVER_ESPI_ENABLE) */
+		struct hwmon_peci peci;
+		/* x86-peci-temp path (Cadiz), see HWMON_SDATA_TYPE_PECI */
+		struct hwmon_sdata peci_sdata;
+	};
 	struct hwmon_fdata fan[6];
 	struct hwmon_pdata pwm[6];
 } __attribute__ ((packed, aligned(32)));
