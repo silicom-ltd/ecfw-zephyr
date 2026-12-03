@@ -132,10 +132,9 @@ static inline void fill_one_sensor(struct sensor_record *srd,
 	if (ent->sens_type == hwmon_temp &&
 	    sram[offset + HWMON_SDATA_TYPE_OFF] == HWMON_SDATA_TYPE_PECI) {
 		uint16_t sts = sram[offset + HWMON_SDATA_STS_OFF];
-		uint8_t reason = (sts & HWMON_STS_REASON_MASK) >> HWMON_STS_REASON_POS;
 
-		srd->info = (SENS_DTYPE_SFIX_CENTI << SENS_INFO_TYP_BIT) |
-			    (reason & SENS_INFO_MUL_MASK);
+		/* No reason code to the BMC: 0x8000 alone marks an invalid reading */
+		srd->info = SENS_DTYPE_SFIX_CENTI << SENS_INFO_TYP_BIT;
 		SET_SRD_SENS_ID(srd, ent->sens_id);
 		srd->value = htons((sts & HWMON_STS_VALID) ?
 				   sram[offset] : (uint16_t)HWMON_TEMP_NONE);

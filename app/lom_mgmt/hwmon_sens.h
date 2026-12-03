@@ -14,8 +14,9 @@
 #define SENS_DTYPE_INTEG 0
 #define SENS_DTYPE_FLOAT 1
 /*
- * Signed 16-bit value in 0.01 units (0x8000 = no reading); the 6
- * multiplier bits carry the slot's HWMON_STS_REASON_* code instead.
+ * Signed 16-bit value in 0.01 units; 0x8000 = invalid reading (sensor
+ * failure, host off, or not read yet after power-on). The 6 multiplier
+ * bits are reserved and sent as 0.
  * Needs CONFIG_LOM_MGMT_LARGE_SENSOR_VALUE (2-bit type field).
  */
 #define SENS_DTYPE_SFIX_CENTI 2
