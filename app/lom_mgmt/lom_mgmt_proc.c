@@ -122,37 +122,41 @@ void avail_resource_set(int bit, int val)
 static inline void fill_one_sensor(struct sensor_record *srd,
 	const struct hwmon_sram_entry_desc * ent)
 {
-	uint16_t *sram = (uint16_t *)hwmon_data;
-	uint16_t offset = (ent->entry_idx * 32) / 2; /* offset in 2bytes unit */
+	/*
+	 * entry_idx counts 32-byte slots from the start of the window. Every
+	 * slot is read as struct hwmon_sdata: in fan slots (struct hwmon_fdata)
+	 * fan_rpm sits where mon_in is, and INTEG reads nothing else.
+	 */
+	const struct hwmon_sdata *slot =
+		&((const struct hwmon_sdata *)hwmon_data)[ent->entry_idx];
 
-	uint8_t mul = (uint8_t)(sram[offset + HWMON_SDATA_MUL_OFF] & SENS_INFO_MUL_MASK);
-
+	/* The table row says how this slot is encoded; info is set before the ID */
+	switch (ent->data_format) {
+	case SENS_DTYPE_INTEG:
+		srd->info  = SENS_DTYPE_INTEG << SENS_INFO_TYP_BIT;
+		srd->value = htons(slot->mon_in);
+		break;
+	case SENS_DTYPE_FLOAT:
+		srd->info  = (SENS_DTYPE_FLOAT << SENS_INFO_TYP_BIT) |
+			     ((slot->multiplier & SENS_INFO_MUL_MASK) << SENS_INFO_MUL_BIT);
+		srd->value = htons(slot->mon_in);
+		break;
 #ifdef CONFIG_LOM_MGMT_LARGE_SENSOR_VALUE
-	/* CPU PECI slot in the signed format (hwmon.h, HWMON_SDATA_TYPE_PECI) */
-	if (ent->sens_type == hwmon_temp &&
-	    sram[offset + HWMON_SDATA_TYPE_OFF] == HWMON_SDATA_TYPE_PECI) {
-		uint16_t sts = sram[offset + HWMON_SDATA_STS_OFF];
-
-		/* No reason code to the BMC: 0x8000 alone marks an invalid reading */
-		srd->info = SENS_DTYPE_SFIX_CENTI << SENS_INFO_TYP_BIT;
-		SET_SRD_SENS_ID(srd, ent->sens_id);
-		srd->value = htons((sts & HWMON_STS_VALID) ?
-				   sram[offset] : (uint16_t)HWMON_TEMP_NONE);
-		return;
-	}
+	case SENS_DTYPE_SFIX_CENTI:
+		/* 0x8000 alone marks an invalid reading; no reason code to the BMC */
+		srd->info  = SENS_DTYPE_SFIX_CENTI << SENS_INFO_TYP_BIT;
+		srd->value = htons((slot->mon_sts & HWMON_STS_VALID) ?
+				   slot->mon_in : (uint16_t)HWMON_TEMP_NONE);
+		break;
 #endif
-
-	srd->info = 0;
-	if (ent->sens_type == hwmon_fan) {
-		srd->info = (SENS_DTYPE_INTEG << SENS_INFO_TYP_BIT) | 0; /* fan no multiplier */
-	}
-	else {
-		srd->info = (SENS_DTYPE_FLOAT << SENS_INFO_TYP_BIT) | (mul << SENS_INFO_MUL_BIT);
+	default:
+		/* Not a format this build can send: report nothing usable */
+		srd->info  = 0;
+		srd->value = 0;
+		break;
 	}
 
 	SET_SRD_SENS_ID(srd, ent->sens_id);
-
-	srd->value = htons(sram[offset]);
 }
 
 static int do_get_sensors(uint8_t *res_data, struct func_ret_info* fri)

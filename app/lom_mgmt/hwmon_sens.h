@@ -21,16 +21,23 @@
  */
 #define SENS_DTYPE_SFIX_CENTI 2
 
-/* Field offsets in a hwmon_sdata slot, in 16-bit units */
-#define HWMON_SDATA_MUL_OFF  7
-#define HWMON_SDATA_STS_OFF  8
-#define HWMON_SDATA_TYPE_OFF 10
-
 struct hwmon_sram_entry_desc {
 	uint16_t          entry_idx;
 	enum sensor_types sens_type;
 	uint8_t           sens_id;
+	uint8_t           data_format;	/* SENS_DTYPE_*: how the record encodes the slot */
 };
+
+#define HWMON_SLOT_SIZE 32
+
+/*
+ * One table row: EMI offset of the slot, hwmon sensor type, BMC sensor ID,
+ * SENS_DTYPE_* format. All four are required.
+ */
+#define SENS(off, type, id, fmt)					\
+	{ .entry_idx = (off) / HWMON_SLOT_SIZE, .sens_type = (type),	\
+	  .sens_id = (id), .data_format = (fmt) }
+#define SENS_END { .entry_idx = 0xFFFF }
 
 #if CONFIG_LOM_MGMT_PROC_LOG_LEVEL >= 4
 static inline const char *sens_type_name(enum sensor_types typ)
@@ -54,11 +61,12 @@ static inline const char *sens_type_name(enum sensor_types typ)
 
 #define DUMP_SENS_DESCS(p_descs)					    \
 	do {								    \
-		LOG_DBG_SENS("SENS_DESC[IDX]: TYP SID IDX:OFF@hwmon");      \
+		LOG_DBG_SENS("SENS_DESC[IDX]: TYP SID FMT IDX:OFF@hwmon");  \
 		for (int i = 0; (p_descs)[i].entry_idx != 0xFFFF; i++) {    \
-			LOG_DBG_SENS("SENS_DESC[%3d]: %s %3d %3d:0x%x", i,  \
-				sens_type_name((p_descs)[i].sens_type),	    \
+			LOG_DBG_SENS("SENS_DESC[%3d]: %s %3d %3d %3d:0x%x", \
+				i, sens_type_name((p_descs)[i].sens_type),  \
 				(p_descs)[i].sens_id,			    \
+				(p_descs)[i].data_format,		    \
 				(p_descs)[i].entry_idx,			    \
 				((p_descs)[i].entry_idx - 8) * 32 + 0x100); \
 		}							    \
