@@ -68,9 +68,14 @@ void sys_rstbtn_evt_processor(uint8_t rstbtn_evt)
         sys_rst_btn_sts = rstbtn_evt;
 
 	if ((is_system_in_acpi_mode() == 0) || (!check_btn_sci_sts(HID_BTN_SCI_RST))) {
-		gpio_write_pin(SOC_RSTBTN_N, 0);
-		k_msleep(20);
-		gpio_write_pin(SOC_RSTBTN_N, 1);
+		/* Button is active low: pulse the platform reset on press
+		 * only. Pulsing on release too reset the platform twice.
+		 */
+		if (rstbtn_evt == LOW) {
+			gpio_write_pin(SOC_RSTBTN_N, 0);
+			k_msleep(20);
+			gpio_write_pin(SOC_RSTBTN_N, 1);
+		}
 	} else {
         	rstbtn_btn_evt_processor();
 	}

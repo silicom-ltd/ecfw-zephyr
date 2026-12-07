@@ -12,30 +12,30 @@ LOG_MODULE_DECLARE(lom_mgmt, CONFIG_LOM_MGMT_PROC_LOG_LEVEL);
 
 static struct hwmon_sram_entry_desc ibiza_sens_descs[LOM_SENSOR_MAX] = {
 	/* hwmon_sdata[16]: 0x100 */
-	{  8/*0x100*/, hwmon_in,    6 }, /* P12V0A        */
-	{  9/*0x120*/, hwmon_in,    7 }, /* P5V0A         */
-	{ 10/*0x140*/, hwmon_in,    8 }, /* P3V3_ALW_ON   */
-	{ 11/*0x160*/, hwmon_in,    9 }, /* P1V8_ALW_ON   */
-	{ 12/*0x180*/, hwmon_temp,  1 }, /* AmbientTemp   */
-	{ 13/*0x1a0*/, hwmon_temp,  2 }, /* VR_Temp       */
-	{ 14/*0x1c0*/, hwmon_temp,  3 }, /* DDR_Temp      */
-	{ 17/*0x220*/, hwmon_in,   10 }, /* P1V8A         */
-	{ 18/*0x240*/, hwmon_temp,  4 }, /* CPU_Temp      */
-	{ 19/*0x260*/, hwmon_in,   11 }, /* VCCIN_AUX     */
-	{ 20/*0x280*/, hwmon_in,   12 }, /* 1.2V_VDD2     */
-	{ 21/*0x2a0*/, hwmon_in,   13 }, /* P0V95S        */
-	{ 22/*0x2c0*/, hwmon_in,   14 }, /* VTT_SODIMM    */
+	SENS(0x100, hwmon_in,    6, SENS_DTYPE_FLOAT), /* P12V0A        */
+	SENS(0x120, hwmon_in,    7, SENS_DTYPE_FLOAT), /* P5V0A         */
+	SENS(0x140, hwmon_in,    8, SENS_DTYPE_FLOAT), /* P3V3_ALW_ON   */
+	SENS(0x160, hwmon_in,    9, SENS_DTYPE_FLOAT), /* P1V8_ALW_ON   */
+	SENS(0x180, hwmon_temp,  1, SENS_DTYPE_FLOAT), /* AmbientTemp   */
+	SENS(0x1a0, hwmon_temp,  2, SENS_DTYPE_FLOAT), /* VR_Temp       */
+	SENS(0x1c0, hwmon_temp,  3, SENS_DTYPE_FLOAT), /* DDR_Temp      */
+	SENS(0x220, hwmon_in,   10, SENS_DTYPE_FLOAT), /* P1V8A         */
+	SENS(0x240, hwmon_temp,  4, SENS_DTYPE_FLOAT), /* CPU_Temp      */
+	SENS(0x260, hwmon_in,   11, SENS_DTYPE_FLOAT), /* VCCIN_AUX     */
+	SENS(0x280, hwmon_in,   12, SENS_DTYPE_FLOAT), /* 1.2V_VDD2     */
+	SENS(0x2a0, hwmon_in,   13, SENS_DTYPE_FLOAT), /* P0V95S        */
+	SENS(0x2c0, hwmon_in,   14, SENS_DTYPE_FLOAT), /* VTT_SODIMM    */
 
-	{ 23/*0x2e0*/, hwmon_curr, 17 }, /* PWR_MON       */
+	SENS(0x2e0, hwmon_curr, 17, SENS_DTYPE_FLOAT), /* PWR_MON       */
 
 	/* hwmon_peci:      0x300 */
-	{ 24/*0x300*/, hwmon_temp,  5 }, /* CPU_PECI_Temp */
+	SENS(0x300, hwmon_temp,  5, SENS_DTYPE_FLOAT), /* CPU_PECI_Temp */
 
 	/* hwmon_fdata[4]:  0x320 */
-	{ 25/*0x320*/, hwmon_fan,  15 }, /* Fan1_Speed    */
-	{ 26/*0x340*/, hwmon_fan,  16 }, /* Fan2_Speed    */
+	SENS(0x320, hwmon_fan,  15, SENS_DTYPE_INTEG), /* Fan1_Speed    */
+	SENS(0x340, hwmon_fan,  16, SENS_DTYPE_INTEG), /* Fan2_Speed    */
 
-	{ 0xFFFF, 0, 0 },
+	SENS_END,
 };
 
 
