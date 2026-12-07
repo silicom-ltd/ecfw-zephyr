@@ -98,7 +98,8 @@ struct hwmon_sdata {
  * the x86-peci-temp sensor driver is in the build (Cadiz):
  *  mon_in, mon_max, mon_min, mon_crit: signed 16-bit, 0.01 C units
  *    (-327.67 to +327.67 C), stored in the u16 fields as two's complement.
- *    mon_in is 0 unless mon_sts has HWMON_STS_VALID. mon_max/mon_min are the
+ *    mon_in is HWMON_TEMP_NONE unless mon_sts has HWMON_STS_VALID, so the
+ *    value alone says whether there is a reading. mon_max/mon_min are the
  *    highest/lowest valid reading since the slot was set up, mon_crit is
  *    TjMax; HWMON_TEMP_NONE (0x8000) = no value yet.
  *  multiplier: always 0. hyst, alarm, target, cfg: 0, reserved.

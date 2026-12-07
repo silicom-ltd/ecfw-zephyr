@@ -143,10 +143,9 @@ static inline void fill_one_sensor(struct sensor_record *srd,
 		break;
 #ifdef CONFIG_LOM_MGMT_LARGE_SENSOR_VALUE
 	case SENS_DTYPE_SFIX_CENTI:
-		/* 0x8000 alone marks an invalid reading; no reason code to the BMC */
+		/* The slot writer puts 0x8000 in mon_in when there is no reading */
 		srd->info  = SENS_DTYPE_SFIX_CENTI << SENS_INFO_TYP_BIT;
-		srd->value = htons((slot->mon_sts & HWMON_STS_VALID) ?
-				   slot->mon_in : (uint16_t)HWMON_TEMP_NONE);
+		srd->value = htons(slot->mon_in);
 		break;
 #endif
 	default:

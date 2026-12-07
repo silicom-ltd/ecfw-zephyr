@@ -406,6 +406,32 @@ static bool peci_temp_to_centi(const struct sensor_value *val, int16_t *centi)
 }
 
 /*
+ * Sets up the CPU PECI slot once per EC boot: no reading yet (mon_in and
+ * max/min/crit = HWMON_TEMP_NONE), type written last. Called when the EMI
+ * window is mapped, before hwmon_data is published, so no reader sees the
+ * zeroed slot; a no-op once type is set.
+ */
+static void peci_slot_setup(volatile struct hwmon_sdata *s)
+{
+	if (s->type == HWMON_SDATA_TYPE_PECI) {
+		return;
+	}
+	s->seq = 0;
+	s->mon_in = (uint16_t)HWMON_TEMP_NONE;
+	s->mon_max = (uint16_t)HWMON_TEMP_NONE;
+	s->mon_crit = (uint16_t)HWMON_TEMP_NONE;
+	s->mon_hyst = 0;
+	s->mon_min = (uint16_t)HWMON_TEMP_NONE;
+	s->mon_alarm = 0;
+	s->mon_target = 0;
+	s->multiplier = 0;
+	s->mon_sts = 0;
+	s->mon_cfg = 0;
+	barrier_dmem_fence_full();
+	s->type = HWMON_SDATA_TYPE_PECI;
+}
+
+/*
  * Writes the CPU PECI slot (EMI 0x300, format in hwmon.h at
  * HWMON_SDATA_TYPE_PECI) read by the host driver and, through LOM-MGMT, the
  * BMC. This copy doesn't feed the fans; they use the LM75 target.
@@ -427,22 +453,7 @@ static void peci_slot_publish(bool valid, uint8_t reason, int16_t temp)
 		crit = HWMON_TEMP_NONE;
 	}
 
-	if (s->type != HWMON_SDATA_TYPE_PECI) {
-		/* First write since the window was mapped: set up the slot, type last */
-		s->seq = 0;
-		s->mon_in = 0;
-		s->mon_max = (uint16_t)HWMON_TEMP_NONE;
-		s->mon_crit = (uint16_t)HWMON_TEMP_NONE;
-		s->mon_hyst = 0;
-		s->mon_min = (uint16_t)HWMON_TEMP_NONE;
-		s->mon_alarm = 0;
-		s->mon_target = 0;
-		s->multiplier = 0;
-		s->mon_sts = 0;
-		s->mon_cfg = 0;
-		barrier_dmem_fence_full();
-		s->type = HWMON_SDATA_TYPE_PECI;
-	}
+	peci_slot_setup(s);
 
 	s->seq = s->seq + 1;	/* odd: update in progress */
 	barrier_dmem_fence_full();
@@ -459,7 +470,7 @@ static void peci_slot_publish(bool valid, uint8_t reason, int16_t temp)
 			s->mon_min = (uint16_t)temp;
 		}
 	} else {
-		s->mon_in = 0;
+		s->mon_in = (uint16_t)HWMON_TEMP_NONE;
 	}
 	s->mon_crit = (uint16_t)crit;
 	s->mon_sts = (valid ? HWMON_STS_VALID : 0) |
@@ -634,6 +645,14 @@ static void init_hwmon_data(const struct device *dev, struct espi_callback *cb,
 				ret = espi_read_lpc_request(espi_dev, EMI1_GET_SHARED_MEMORY, &hwmon_d);
 				if (ret != 0)
 					LOG_INF("Error %d returned from read_lpc_request", ret);
+#if DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_peci_temp_sensor) && \
+	DT_HAS_COMPAT_STATUS_OKAY(x86_peci_temp)
+				/* Readers must never see the zeroed PECI slot */
+				if (hwmon_d != 0) {
+					peci_slot_setup(&((struct hwmon_sram *)hwmon_d)->peci_sdata);
+					barrier_dmem_fence_full();
+				}
+#endif
 				hwmon_data = (struct hwmon_sram *)hwmon_d;
 			}
 		}
