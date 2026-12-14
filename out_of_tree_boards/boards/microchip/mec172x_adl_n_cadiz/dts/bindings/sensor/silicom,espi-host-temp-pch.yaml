@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Silicom Connectivity Solutions, Ltd
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  PCH temperature (SENSOR_CHAN_DIE_TEMP) via the eSPI OOB HW temperature
+  request. Child of a "silicom,espi-host-temp" node.
+
+  Independent of the PECI mode: can be combined with either a legacy-wire
+  "x86-peci-temp" CPU node or a "silicom,espi-host-temp-cpu" sibling. Point
+  power-domain at the host power domain: the OOB channel only answers while
+  the host is in S0.
+
+compatible: "silicom,espi-host-temp-pch"
+
+include: [sensor-device.yaml, pm.yaml]

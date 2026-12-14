@@ -94,8 +94,9 @@ struct hwmon_sdata {
 } __attribute__ ((packed, aligned(32)));
 
 /*
- * CPU PECI temperature slot (EMI 0x300) as a struct hwmon_sdata, used when
- * the x86-peci-temp sensor driver is in the build (Cadiz):
+ * CPU PECI temperature slot (EMI 0x300) as a struct hwmon_sdata, whatever
+ * the CPU temp source (x86-peci-temp, silicom,espi-host-temp-cpu or
+ * peci_hub.c's PECI-over-eSPI path); drivers/sensors.c is its only writer:
  *  mon_in, mon_max, mon_min, mon_crit: signed 16-bit, 0.01 C units
  *    (-327.67 to +327.67 C), stored in the u16 fields as two's complement.
  *    mon_in is HWMON_TEMP_NONE unless mon_sts has HWMON_STS_VALID, so the
@@ -104,14 +105,18 @@ struct hwmon_sdata {
  *    TjMax; HWMON_TEMP_NONE (0x8000) = no value yet.
  *  multiplier: always 0. hyst, alarm, target, cfg: 0, reserved.
  *  mon_sts: HWMON_STS_VALID and a HWMON_STS_REASON_* code.
- *  type: HWMON_SDATA_TYPE_PECI. EC images up to 6.7 use struct hwmon_peci
- *    here and leave this offset 0, so readers use it to tell the formats
- *    apart.
+ *  type: HWMON_SDATA_TYPE_PECI. EC images up to 6.7 used the older
+ *    struct hwmon_peci layout here and left this offset 0, so readers use it
+ *    to tell the formats apart.
  *  seq: incremented before and after every update (odd = update in
  *    progress). A reader accepts a snapshot only if seq was even and the
  *    same before and after it read the other fields.
  * Full spec for host-side readers: EC_PECI_SLOT_SPEC.md in the Cadiz
  * platform driver tree.
+ *
+ * The PCH temperature slot (mon[15], EMI 0x2e0, when board-pch-temp-sensor
+ * is set) uses this same format and type value, without mon_crit (always
+ * HWMON_TEMP_NONE).
  */
 #define HWMON_SDATA_TYPE_PECI		6	/* Linux hwmon temp type: Intel PECI */
 #define HWMON_TEMP_NONE			((int16_t)0x8000)
@@ -123,15 +128,6 @@ struct hwmon_sdata {
 #define HWMON_STS_REASON_NOT_READY	2	/* sensor not ready (TjMax not read yet) */
 #define HWMON_STS_REASON_BUS_ERROR	3	/* PECI transfer, FCS or resume error */
 #define HWMON_STS_REASON_BAD_REPLY	4	/* CPU replied with an error or invalid value */
-
-struct hwmon_peci {
-	uint16_t peci_in;	/* 0x0, degrees C resolution */
-	uint16_t :16;
-	uint16_t peci_tjmax;	/* 0x2 */
-	uint16_t peci_raw;	/* 0x4 2s complement 1/64 degree */
-	uint16_t rsvd[3];
-	uint16_t multiplier;
-} __attribute__ ((packed, aligned(32)));
 
 struct hwmon_fdata {
 	uint16_t fan_rpm;
@@ -153,12 +149,8 @@ struct hwmon_pdata {
 struct hwmon_sram {
 	uint8_t rsvd[0x100];
 	struct hwmon_sdata mon[16];
-	union {
-		/* Intel peci_hub.c path (CONFIG_PECI_OVER_ESPI_ENABLE) */
-		struct hwmon_peci peci;
-		/* x86-peci-temp path (Cadiz), see HWMON_SDATA_TYPE_PECI */
-		struct hwmon_sdata peci_sdata;
-	};
+	/* CPU temp, see HWMON_SDATA_TYPE_PECI */
+	struct hwmon_sdata peci_sdata;
 	struct hwmon_fdata fan[6];
 	struct hwmon_pdata pwm[6];
 } __attribute__ ((packed, aligned(32)));

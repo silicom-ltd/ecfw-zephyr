@@ -11,12 +11,7 @@
 
 LOG_MODULE_DECLARE(lom_mgmt, CONFIG_LOM_MGMT_PROC_LOG_LEVEL);
 
-/* The signed PECI slot is written only by the x86-peci-temp path (sensors.c) */
-#if DT_HAS_COMPAT_STATUS_OKAY(x86_peci_temp)
-#define PECI_CPU_TEMP_FMT SENS_DTYPE_SFIX_CENTI
-#else
-#define PECI_CPU_TEMP_FMT SENS_DTYPE_FLOAT
-#endif
+/* CPU (0x300) and PCH (0x2e0) temps are signed 0.01 C slots */
 
 static struct hwmon_sram_entry_desc cadiz_sens_descs[LOM_SENSOR_MAX] = {
 	/* hwmon_sdata[16]: 0x100 */
@@ -34,7 +29,9 @@ static struct hwmon_sram_entry_desc cadiz_sens_descs[LOM_SENSOR_MAX] = {
 	SENS(0x2a0, hwmon_curr, 10, SENS_DTYPE_FLOAT), /* VOUT_PWR_MON    */
 	SENS(0x2c0, hwmon_in,   11, SENS_DTYPE_FLOAT), /* VDDQ 0.5V       */
 
-	SENS(0x300, hwmon_temp, 12, PECI_CPU_TEMP_FMT), /* PECI_CPU_Temp   */
+#if DT_NODE_HAS_PROP(DT_NODELABEL(board_sensors), board_peci_temp_sensor)
+	SENS(0x300, hwmon_temp, 12, SENS_DTYPE_SFIX_CENTI), /* PECI_CPU_Temp   */
+#endif
 
 	/* hwmon_fdata[4]:  0x320 */
 	SENS(0x320, hwmon_fan,  13, SENS_DTYPE_INTEG), /* Fan1_Speed    */
@@ -43,6 +40,11 @@ static struct hwmon_sram_entry_desc cadiz_sens_descs[LOM_SENSOR_MAX] = {
 	SENS(0x380, hwmon_fan,  16, SENS_DTYPE_INTEG), /* Fan4_Speed    */
 	SENS(0x3a0, hwmon_fan,  17, SENS_DTYPE_INTEG), /* Fan5_Speed    */
 	SENS(0x3c0, hwmon_fan,  18, SENS_DTYPE_INTEG), /* Fan6_Speed    */
+
+#ifdef CONFIG_ESPI_HOST_TEMP_PCH
+	/* mon[15], signed temp slot like PECI: drivers/sensors.c pch_temp_update() */
+	SENS(0x2e0, hwmon_temp, 19, SENS_DTYPE_SFIX_CENTI), /* PCH_Temp      */
+#endif
 
 	SENS_END,
 };

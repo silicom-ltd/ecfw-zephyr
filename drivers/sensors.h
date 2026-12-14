@@ -30,11 +30,20 @@ void thermal_sensors_update(void);
 void voltage_sensors_update(void);
 
 /**
- * @brief Read CPU die temperature via PECI and update hwmon_data->peci.
+ * @brief Read CPU die temperature via PECI and update hwmon_data->peci_sdata.
  *
- * Only compiled in when the board-sensors devicetree node declares
+ * No-op unless the board-sensors devicetree node declares
  * board-peci-temp-sensor; see drivers/sensors.c.
  */
 void peci_temp_update(void);
+
+/**
+ * @brief Read PCH temperature and update its hwmon_data->mon[] entry.
+ *
+ * No-op unless the board-sensors devicetree node declares
+ * board-pch-temp-sensor; see drivers/sensors.c.
+ */
+int pch_temp_init(void);
+void pch_temp_update(void);
 
 #endif	/* __THERMAL_SENSOR_H__ */

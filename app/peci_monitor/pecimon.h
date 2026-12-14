@@ -11,7 +11,7 @@
  * @brief PECI monitor task.
  *
  * Periodically reads CPU die temperature over PECI and updates
- * hwmon_data->peci for host visibility.
+ * the signed CPU slot (hwmon_data->peci_sdata) for host visibility.
  *
  * @param p1 pointer to additional task-specific data.
  * @param p2 pointer to additional task-specific data.

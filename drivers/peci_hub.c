@@ -15,7 +15,6 @@
 #include "memops.h"
 #include "smchost.h"
 #include "peci_hub.h"
-#include "hwmon.h"
 
 #define PECI_GPU_ADDR		0x32u
 #define PECI_CPU_ADDR		0x30u
@@ -759,13 +758,9 @@ int peci_get_pltid(enum peci_devices dev, uint32_t *pltid)
 	return ret;
 }
 
-extern struct hwmon_sram *hwmon_data;
-
 int peci_get_temp(enum peci_devices dev, int *temperature)
 {
 	uint16_t raw_cpu_temp;
-	uint32_t actual_cpu_temp;
-	int multiplier, old_multiplier;
 	uint16_t peci_resp;
 	int ret;
 	struct peci_msg packet;
@@ -790,7 +785,6 @@ int peci_get_temp(enum peci_devices dev, int *temperature)
 	/* If cpu/gpu tjmax is not fetched then cpu/gpu temperature cannot
 	 * be calculated. In this case return fail safe temperature.
 	 */
-	struct hwmon_peci *peci_data = &hwmon_data->peci;
 	if (*tjmax_ptr == 0) {
 		ret = peci_get_tjmax(dev, tjmax_ptr);
 		if (ret) {
@@ -798,7 +792,6 @@ int peci_get_temp(enum peci_devices dev, int *temperature)
 			*temperature = PECI_CPUGPU_TEMP_FAILSAFE;
 			return -EINVAL;
 		}
-		peci_data->peci_tjmax = *tjmax_ptr;
 	}
 	tjmax = *tjmax_ptr;
 
@@ -869,35 +862,83 @@ int peci_get_temp(enum peci_devices dev, int *temperature)
 	 * from TjMax to get the absolute temperature value.
 	 */
 
+	/*
+	 * Only returns the reading: the EMI window's CPU slot (0x300) is the
+	 * signed format, written by drivers/sensors.c alone.
+	 */
 	raw_cpu_temp = ~peci_resp + 1;
-	peci_data->peci_raw = (uint16_t)(tjmax - raw_cpu_temp);
-
 	raw_cpu_temp >>= GET_TEMP_INTEGER_POS;
-	*temperature = actual_cpu_temp = tjmax - raw_cpu_temp;
-
-	raw_cpu_temp &= ~BIT_MASK(GET_TEMP_INTEGER_POS);
-	raw_cpu_temp /= 64;
-	raw_cpu_temp *= 1000;
+	*temperature = tjmax - raw_cpu_temp;
 
 	if (*temperature > tjmax)
 		*temperature = PECI_CPUGPU_TEMP_FAILSAFE;
 
-	actual_cpu_temp *= 1000;
-	actual_cpu_temp += (1000 - raw_cpu_temp);
+	return 0;
+}
 
-	multiplier = 0;
-	old_multiplier = peci_data->multiplier;
+/*
+ * TjMax outside this range is treated as a bad reply, as x86_peci_temp
+ * does. Intel client parts report 85-110 C; this only rejects garbage.
+ */
+#define PECI_TJMAX_MIN		60u
+#define PECI_TJMAX_MAX		130u
 
-	while (actual_cpu_temp & 0xFFFF0000) {
-		actual_cpu_temp >>= 1;
-		if (multiplier == 0)
-			multiplier = 1;
-		else
-			multiplier <<= 1;
+int peci_get_temp_raw(enum peci_devices dev, uint16_t *raw, uint8_t *tjmax)
+{
+	uint8_t resp_buf[PECI_GET_TEMP_RD_LEN + PECI_FCS_LEN];
+	struct peci_msg packet;
+	uint8_t *tjmax_ptr;
+	uint8_t value = 0;
+	int ret;
+
+	switch (dev) {
+	case CPU:
+		tjmax_ptr = &cpu_tjmax;
+		break;
+	case GPU:
+		tjmax_ptr = &gpu_tjmax;
+		break;
+	default:
+		return -EINVAL;
 	}
 
-	peci_data->peci_in = actual_cpu_temp;
-	peci_data->multiplier = multiplier;
+	/* Cached only once valid: TjMax doesn't change across host power cycles */
+	if (*tjmax_ptr == 0) {
+		ret = peci_get_tjmax(dev, &value);
+		if (ret) {
+			return -ENODEV;
+		}
+		if (value < PECI_TJMAX_MIN || value > PECI_TJMAX_MAX) {
+			LOG_ERR("TjMax read: %u C out of range", value);
+			return -ENODEV;
+		}
+		*tjmax_ptr = value;
+	}
+
+	/*
+	 * espioob_peci_transfer() copies no data from a reply too short to
+	 * carry any: preset a GetTemp() error code so such a reply is never
+	 * read as a temperature.
+	 */
+	resp_buf[PECI_GET_TEMP_LSB] = 0x00;
+	resp_buf[PECI_GET_TEMP_MSB] = 0x80;
+
+	packet.tx_buffer.buf = NULL;
+	packet.tx_buffer.len = PECI_GET_TEMP_WR_LEN;
+	packet.rx_buffer.buf = resp_buf;
+	packet.rx_buffer.len = PECI_GET_TEMP_RD_LEN;
+	packet.addr = get_peci_address(dev);
+	packet.cmd_code = PECI_CMD_GET_TEMP0;
+
+	ret = peci_exec_transfer(&packet);
+	if (ret) {
+		LOG_ERR("Peci GetTemp failed, ret-%d", ret);
+		return ret;
+	}
+
+	*raw = (uint16_t)(resp_buf[PECI_GET_TEMP_LSB] |
+			  ((uint16_t)resp_buf[PECI_GET_TEMP_MSB] << 8));
+	*tjmax = *tjmax_ptr;
 
 	return 0;
 }

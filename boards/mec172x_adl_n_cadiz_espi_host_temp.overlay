@@ -1,0 +1,86 @@
+/*
+ * Copyright (c) 2026 Silicom Connectivity Solutions, Ltd.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * eSPI host-temp mode for mec172x_adl_n_cadiz.
+ *
+ * Cadiz has exactly two host temperature modes; they are never mixed:
+ *  - Legacy (the plain board build, no overlay): CPU temp from cputemp
+ *    (x86-peci-temp) on the PECI wire. No PCH temp.
+ *  - eSPI (this overlay + mec172x_adl_n_cadiz_espi_host_temp.conf): the
+ *    legacy PECI wire node is disabled and host temps come over the eSPI OOB
+ *    channel (drivers/espi_host_temp.c), with the CPU and/or the PCH reading
+ *    each switched on or off below.
+ *
+ * Build (both readings, the default):
+ *   west build -b mec172x_adl_n_cadiz -d build_espi_host_temp . -- \
+ *     -DEXTRA_DTC_OVERLAY_FILE=boards/mec172x_adl_n_cadiz_espi_host_temp.overlay \
+ *     -DEXTRA_CONF_FILE=boards/mec172x_adl_n_cadiz_espi_host_temp.conf
+ * Leave one reading out by adding, e.g.:
+ *     -DDTS_EXTRA_CPPFLAGS=-DESPI_HOST_TEMP_PCH=0
+ *
+ * The CPU reading needs the SoC configured for PECI-over-eSPI.
+ */
+
+#ifndef ESPI_HOST_TEMP_CPU
+#define ESPI_HOST_TEMP_CPU 1	/* CPU die temp: PECI GetTemp() over eSPI OOB */
+#endif
+#ifndef ESPI_HOST_TEMP_PCH
+#define ESPI_HOST_TEMP_PCH 1	/* PCH temp: eSPI OOB HW temperature request */
+#endif
+
+#if !ESPI_HOST_TEMP_CPU && !ESPI_HOST_TEMP_PCH
+#error "eSPI host-temp mode with neither CPU nor PCH: the LM75/fan hold need a temp sensor; use the legacy (plain) board build instead"
+#endif
+
+/ {
+	host_temp: host-temp {
+		compatible = "silicom,espi-host-temp";
+
+#if ESPI_HOST_TEMP_CPU
+		cpu_temp_oob: cpu {
+			compatible = "silicom,espi-host-temp-cpu";
+			/* The OOB channel only answers while the host is in S0 */
+			power-domain = <&host_pd>;
+			zephyr,pm-device-runtime-auto;
+		};
+#endif
+
+#if ESPI_HOST_TEMP_PCH
+		pch_temp_oob: pch {
+			compatible = "silicom,espi-host-temp-pch";
+			power-domain = <&host_pd>;
+			zephyr,pm-device-runtime-auto;
+		};
+#endif
+	};
+};
+
+/* Legacy PECI wire: off in this mode */
+&cputemp {
+	status = "disabled";
+};
+
+&board_sensors {
+#if ESPI_HOST_TEMP_CPU
+	board-peci-temp-sensor = <&cpu_temp_oob>;
+#else
+	/delete-property/ board-peci-temp-sensor;
+#endif
+#if ESPI_HOST_TEMP_PCH
+	board-pch-temp-sensor = <&pch_temp_oob>;
+#endif
+};
+
+/*
+ * BMC-facing LM75 emulation (and fan_reset_hold, which waits on it): the CPU
+ * reading when there is one, else the PCH reading.
+ */
+&lm75 {
+#if ESPI_HOST_TEMP_CPU
+	target-sensor = <&cpu_temp_oob>;
+#else
+	target-sensor = <&pch_temp_oob>;
+#endif
+};

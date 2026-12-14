@@ -277,4 +277,52 @@ config HOST_POWER_DOMAIN_LOG_LEVEL
 
 endif
 
+config ESPI_HOST_TEMP
+	bool "Host CPU/PCH temperature over eSPI OOB"
+	default y
+	depends on DT_HAS_SILICOM_ESPI_HOST_TEMP_ENABLED
+	depends on OOBMNGR_SUPPORT
+	select SENSOR
+	help
+	  Driver for "silicom,espi-host-temp": a parent node on the eSPI OOB
+	  channel that serializes OOB temperature reads, with an opt-in child
+	  sensor per reading (CPU, PCH). Enable in devicetree only the
+	  children the SoC supports. Replaces the legacy PECI wire
+	  ("x86-peci-temp"): the two cannot be enabled together.
+
+if ESPI_HOST_TEMP
+
+config ESPI_HOST_TEMP_INIT_PRIORITY
+	int "eSPI host temperature parent init priority"
+	default 85
+	help
+	  Init priority (POST_KERNEL) of the parent node. Must be lower than
+	  SENSOR_INIT_PRIORITY so it is ready before its child sensors.
+
+config ESPI_HOST_TEMP_CPU
+	bool "CPU temperature via PECI over eSPI OOB"
+	default y
+	depends on DT_HAS_SILICOM_ESPI_HOST_TEMP_CPU_ENABLED
+	select PECI_OVER_ESPI_ENABLE
+	help
+	  "silicom,espi-host-temp-cpu" child: PECI GetTemp() tunneled over
+	  eSPI OOB. Needs the SoC configured for PECI-over-eSPI.
+
+config ESPI_HOST_TEMP_PCH
+	bool "PCH temperature via eSPI OOB"
+	default y
+	depends on DT_HAS_SILICOM_ESPI_HOST_TEMP_PCH_ENABLED
+	help
+	  "silicom,espi-host-temp-pch" child: eSPI OOB HW temperature request
+	  to the PCH.
+
+config ESPI_HOST_TEMP_LOG_LEVEL
+	int "Log level of eSPI host temperature driver"
+	depends on LOG
+	default 2
+	help
+	  Set log level for the eSPI host temperature driver.
+
+endif # ESPI_HOST_TEMP
+
 endmenu

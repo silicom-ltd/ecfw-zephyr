@@ -61,3 +61,10 @@ properties:
       resolves its own PECI bus device internally and so does not actually
       use this phandle's target; it only gates whether PECI CPU temp is
       reported at all.
+
+  board-pch-temp-sensor:
+    type: phandle
+    description: |
+      Sensor device read (SENSOR_CHAN_DIE_TEMP) for the PCH temperature,
+      e.g. a "silicom,espi-host-temp-pch" node. drivers/sensors.c reports it
+      in hwmon_sram mon[15] (EMI offset 0x2e0), only while the host is in S0.

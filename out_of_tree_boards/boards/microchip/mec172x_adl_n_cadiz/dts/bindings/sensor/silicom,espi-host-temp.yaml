@@ -1,0 +1,30 @@
+# Copyright (c) 2026 Silicom Connectivity Solutions, Ltd
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Host (SoC) temperatures over the eSPI OOB channel (drivers/espi_host_temp.c).
+
+  This parent node is the single attachment to the OOB channel: it carries
+  no reading of its own, it serializes the OOB temperature transactions of
+  its children. Add a child per reading the SoC on the other end supports,
+  and set status = "disabled" on any it doesn't:
+
+    host_temp: host-temp {
+        compatible = "silicom,espi-host-temp";
+
+        cpu_temp_oob: cpu {
+            compatible = "silicom,espi-host-temp-cpu";
+            power-domain = <&host_pd>;
+            zephyr,pm-device-runtime-auto;
+        };
+
+        pch_temp_oob: pch {
+            compatible = "silicom,espi-host-temp-pch";
+            power-domain = <&host_pd>;
+            zephyr,pm-device-runtime-auto;
+        };
+    };
+
+compatible: "silicom,espi-host-temp"
+
+include: base.yaml

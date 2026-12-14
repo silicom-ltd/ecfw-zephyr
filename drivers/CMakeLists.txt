@@ -139,6 +139,13 @@ target_sources_ifdef(CONFIG_HOST_POWER_DOMAIN app
   ${CMAKE_CURRENT_LIST_DIR}/host_power_domain.h
 )
 
+target_sources_ifdef(CONFIG_ESPI_HOST_TEMP app
+  PRIVATE
+  ${CMAKE_CURRENT_LIST_DIR}/espi_host_temp.c
+  PUBLIC
+  ${CMAKE_CURRENT_LIST_DIR}/espi_host_temp.h
+)
+
 target_include_directories(app
     PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}

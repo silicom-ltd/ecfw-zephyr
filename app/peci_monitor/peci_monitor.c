@@ -14,6 +14,7 @@ LOG_MODULE_REGISTER(pecimonitor, CONFIG_PECI_MONITOR_LOG_LEVEL);
 static void manage_peci_sensors(void)
 {
 	peci_temp_update();
+	pch_temp_update();
 }
 
 #define CPU_PECI_CS_ACCESS_PERIOD_SEC 8U

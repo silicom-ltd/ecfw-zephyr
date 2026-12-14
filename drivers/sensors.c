@@ -332,19 +332,21 @@ void current_sense_update(void)
 }
 
 /*
- * CPU die temperature via PECI, into hwmon_data->peci -- a single dedicated
- * struct for this one reading, distinct from the mon[] array the other
- * board-*-sensors above populate.
+ * CPU die temperature via PECI, into the signed slot at EMI 0x300
+ * (hwmon_data->peci_sdata, format in hwmon.h) -- a single
+ * dedicated slot for this one reading, distinct from the mon[] array the
+ * other board-*-sensors above populate. Every path below writes the same
+ * format.
  *
  * Two mutually exclusive mechanisms exist in this codebase -- enforced
  * mutually exclusive by "depends on !DT_HAS_X86_PECI_TEMP_ENABLED" on
  * CONFIG_PECI_OVER_ESPI_ENABLE (app/thermal_management/Kconfig), so at most
  * one of these two branches is ever compiled in:
- *  - devicetree enumeration of the normal Zephyr sensor-model driver
- *    (../zephyr/drivers/sensor/x86_peci_temp, compatible "x86-peci-temp"),
- *    which is what this board (cadiz) actually uses: board-peci-temp-sensor
- *    is resolved with DEVICE_DT_GET and read like the other board-*-sensors
- *    above via sensor_sample_fetch/channel_get;
+ *  - board-peci-temp-sensor points at an enabled sensor device: the Zephyr
+ *    sensor-model driver (../zephyr/drivers/sensor/x86_peci_temp,
+ *    "x86-peci-temp", the cadiz default) or "silicom,espi-host-temp-cpu".
+ *    It is resolved with DEVICE_DT_GET and read like the other
+ *    board-*-sensors above via sensor_sample_fetch/channel_get;
  *  - CONFIG_PECI_OVER_ESPI_ENABLE, where drivers/peci_hub.c's own
  *    PECI-over-eSPI OOB implementation is used instead -- it doesn't go
  *    through the Zephyr device model at all and resolves its own PECI bus
@@ -352,47 +354,27 @@ void current_sense_update(void)
  *    isn't actually consumed there; it only gates whether this board
  *    reports PECI CPU temp at all.
  */
-#if DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_peci_temp_sensor)
-
-#if DT_HAS_COMPAT_STATUS_OKAY(x86_peci_temp)
-
-#define PECI_CPU_TEMP_NODE DT_PHANDLE(BOARD_SENSORS_NODE, board_peci_temp_sensor)
-
-static const struct device *peci_cpu_temp_dev = DEVICE_DT_GET(PECI_CPU_TEMP_NODE);
-
 /*
- * Unlike the other board-*-sensors above, this isn't probe_sensor()'d once
- * at init: PECI only responds once the CPU is powered (S0), which isn't
- * guaranteed yet at sensors_init() time, and a probe failure there would
- * permanently mark it absent. Instead peci_temp_update() checks on every
- * call that the host is up: through the node's power domain (e.g. the host
- * power domain, drivers/host_power_domain.c) when it has one, else by
- * checking system state directly.
+ * Signed temperature slot: struct hwmon_sdata in the format hwmon.h gives at
+ * HWMON_SDATA_TYPE_PECI (signed 0.01 C, 0x8000 = no reading, mon_sts
+ * valid/reason, seq). Used by the CPU PECI slot (0x300) and the PCH slot
+ * (mon[15], 0x2e0), so the host and the BMC decode both the same way.
  */
-int peci_temp_init(void)
-{
-	if (!device_is_ready(peci_cpu_temp_dev)) {
-		LOG_WRN("board-peci-temp-sensor (%s): device not ready",
-			peci_cpu_temp_dev->name);
-		return -ENODEV;
-	}
+#if DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_peci_temp_sensor) || \
+	DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_pch_temp_sensor)
 
-	return 0;
-}
-
-BUILD_ASSERT(offsetof(struct hwmon_sram, peci_sdata) == 0x300, "PECI slot moved");
 BUILD_ASSERT(offsetof(struct hwmon_sdata, mon_sts) == 0x10, "hwmon_sdata layout");
 BUILD_ASSERT(offsetof(struct hwmon_sdata, type) == 0x14, "hwmon_sdata layout");
 BUILD_ASSERT(offsetof(struct hwmon_sdata, seq) == 0x16, "hwmon_sdata layout");
 #if defined(CONFIG_LOM_MGMT_PROC) && !defined(CONFIG_LOM_MGMT_LARGE_SENSOR_VALUE)
-#error "PECI slot format needs CONFIG_LOM_MGMT_LARGE_SENSOR_VALUE (signed sensor record type)"
+#error "Signed temp slot format needs CONFIG_LOM_MGMT_LARGE_SENSOR_VALUE (signed sensor record type)"
 #endif
 
 /*
  * sensor_value to 0.01 C. Returns false if it doesn't fit the slot
  * (-327.67 to +327.67 C; 0x8000 is reserved for HWMON_TEMP_NONE).
  */
-static bool peci_temp_to_centi(const struct sensor_value *val, int16_t *centi)
+static bool temp_to_centi(const struct sensor_value *val, int16_t *centi)
 {
 	/* val1 and val2 carry the same sign (sensor_value convention) */
 	int64_t c = (int64_t)val->val1 * 100 + val->val2 / 10000;
@@ -406,12 +388,12 @@ static bool peci_temp_to_centi(const struct sensor_value *val, int16_t *centi)
 }
 
 /*
- * Sets up the CPU PECI slot once per EC boot: no reading yet (mon_in and
+ * Sets up a signed temp slot once per EC boot: no reading yet (mon_in and
  * max/min/crit = HWMON_TEMP_NONE), type written last. Called when the EMI
  * window is mapped, before hwmon_data is published, so no reader sees the
  * zeroed slot; a no-op once type is set.
  */
-static void peci_slot_setup(volatile struct hwmon_sdata *s)
+static void temp_slot_setup(volatile struct hwmon_sdata *s)
 {
 	if (s->type == HWMON_SDATA_TYPE_PECI) {
 		return;
@@ -432,28 +414,16 @@ static void peci_slot_setup(volatile struct hwmon_sdata *s)
 }
 
 /*
- * Writes the CPU PECI slot (EMI 0x300, format in hwmon.h at
- * HWMON_SDATA_TYPE_PECI) read by the host driver and, through LOM-MGMT, the
- * BMC. This copy doesn't feed the fans; they use the LM75 target.
- *
- * Only the peci_monitor thread calls this. The host reads the window byte by
- * byte at any time, so updates follow seq (odd while writing). LOM-MGMT reads
- * it from another cooperative thread, which can't run in the middle of this.
+ * Publishes one reading (or its absence, with a reason) to a signed temp
+ * slot. Only the peci_monitor thread calls this. The host reads the window
+ * byte by byte at any time, so updates follow seq (odd while writing).
+ * LOM-MGMT reads it from another cooperative thread, which can't run in the
+ * middle of this.
  */
-static void peci_slot_publish(bool valid, uint8_t reason, int16_t temp)
+static void temp_slot_publish(volatile struct hwmon_sdata *s, bool valid,
+			      uint8_t reason, int16_t temp, int16_t crit)
 {
-	volatile struct hwmon_sdata *s = &hwmon_data->peci_sdata;
-	struct sensor_value tjmax;
-	int16_t crit = HWMON_TEMP_NONE;
-
-	/* x86_peci_temp reports TjMax as the upper threshold once it has read it */
-	if (sensor_attr_get(peci_cpu_temp_dev, SENSOR_CHAN_DIE_TEMP,
-			    SENSOR_ATTR_UPPER_THRESH, &tjmax) == 0 &&
-	    !peci_temp_to_centi(&tjmax, &crit)) {
-		crit = HWMON_TEMP_NONE;
-	}
-
-	peci_slot_setup(s);
+	temp_slot_setup(s);
 
 	s->seq = s->seq + 1;	/* odd: update in progress */
 	barrier_dmem_fence_full();
@@ -481,7 +451,7 @@ static void peci_slot_publish(bool valid, uint8_t reason, int16_t temp)
 }
 
 /* Maps a sensor error to the slot's reason code */
-static uint8_t peci_err_reason(int err)
+static uint8_t temp_err_reason(int err)
 {
 	switch (err) {
 	case -EAGAIN:
@@ -494,6 +464,67 @@ static uint8_t peci_err_reason(int err)
 	default:
 		return HWMON_STS_REASON_BUS_ERROR;
 	}
+}
+
+#endif /* board-peci-temp-sensor || board-pch-temp-sensor */
+
+#if DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_peci_temp_sensor)
+
+#define PECI_CPU_TEMP_NODE DT_PHANDLE(BOARD_SENSORS_NODE, board_peci_temp_sensor)
+
+BUILD_ASSERT(offsetof(struct hwmon_sram, peci_sdata) == 0x300, "PECI slot moved");
+
+/*
+ * Sensor-model path: board-peci-temp-sensor points at an enabled sensor
+ * device reporting SENSOR_CHAN_DIE_TEMP -- "x86-peci-temp" (legacy PECI
+ * wire) or "silicom,espi-host-temp-cpu" (PECI over eSPI OOB,
+ * drivers/espi_host_temp.c).
+ */
+#if DT_NODE_HAS_STATUS(PECI_CPU_TEMP_NODE, okay)
+
+static const struct device *peci_cpu_temp_dev = DEVICE_DT_GET(PECI_CPU_TEMP_NODE);
+
+/*
+ * Unlike the other board-*-sensors above, this isn't probe_sensor()'d once
+ * at init: PECI only responds once the CPU is powered (S0), which isn't
+ * guaranteed yet at sensors_init() time, and a probe failure there would
+ * permanently mark it absent. Instead peci_temp_update() checks on every
+ * call that the host is up: through the node's power domain (e.g. the host
+ * power domain, drivers/host_power_domain.c) when it has one, else by
+ * checking system state directly.
+ */
+int peci_temp_init(void)
+{
+	if (!device_is_ready(peci_cpu_temp_dev)) {
+		LOG_WRN("board-peci-temp-sensor (%s): device not ready",
+			peci_cpu_temp_dev->name);
+		return -ENODEV;
+	}
+
+	return 0;
+}
+
+/*
+ * Writes the CPU PECI slot (EMI 0x300) read by the host driver and, through
+ * LOM-MGMT, the BMC. This copy doesn't feed the fans; they use the LM75
+ * target. Only the peci_monitor thread calls this.
+ */
+static void peci_slot_publish(bool valid, uint8_t reason, int16_t temp)
+{
+	struct sensor_value tjmax;
+	int16_t crit = HWMON_TEMP_NONE;
+
+	/*
+	 * x86_peci_temp and silicom,espi-host-temp-cpu report TjMax as the
+	 * upper threshold once they have read it
+	 */
+	if (sensor_attr_get(peci_cpu_temp_dev, SENSOR_CHAN_DIE_TEMP,
+			    SENSOR_ATTR_UPPER_THRESH, &tjmax) == 0 &&
+	    !temp_to_centi(&tjmax, &crit)) {
+		crit = HWMON_TEMP_NONE;
+	}
+
+	temp_slot_publish(&hwmon_data->peci_sdata, valid, reason, temp, crit);
 }
 
 void peci_temp_update(void)
@@ -534,14 +565,14 @@ void peci_temp_update(void)
 	if (err) {
 		/* Includes -EBADMSG: the sensor's safe value is not a reading */
 		LOG_WRN("PECI CPU temp read failed: %d", err);
-		peci_slot_publish(false, peci_err_reason(err), 0);
+		peci_slot_publish(false, temp_err_reason(err), 0);
 		return;
 	}
 	LOG_DBG("PECI CPU temp: %s%d.%06d C",
 		(temp.val1 < 0 || temp.val2 < 0) ? "-" : "",
 		abs(temp.val1), abs(temp.val2));
 
-	if (!peci_temp_to_centi(&temp, &centi)) {
+	if (!temp_to_centi(&temp, &centi)) {
 		LOG_WRN("PECI CPU temp %d C out of range", temp.val1);
 		peci_slot_publish(false, HWMON_STS_REASON_BAD_REPLY, 0);
 		return;
@@ -562,6 +593,18 @@ int peci_temp_init(void)
 	return err;
 }
 
+/*
+ * No sensor device: peci_hub.c reads the CPU over eSPI OOB itself, in whole
+ * degrees, and never writes the window, so the slot is written here in the
+ * same signed format as the sensor-model path. This path has no TjMax to
+ * offer, so mon_crit stays HWMON_TEMP_NONE.
+ */
+static void peci_slot_publish(bool valid, uint8_t reason, int16_t temp)
+{
+	temp_slot_publish(&hwmon_data->peci_sdata, valid, reason, temp,
+			  HWMON_TEMP_NONE);
+}
+
 void peci_temp_update(void)
 {
 	int temp, err;
@@ -570,18 +613,143 @@ void peci_temp_update(void)
 		return; // espi emi not configured yet
 	}
 
+	if (pwrseq_system_state() != SYSTEM_S0_STATE) {
+		peci_slot_publish(false, HWMON_STS_REASON_HOST_OFF, 0);
+		return; // PECI only responds to the CPU while it's powered
+	}
+
 	err = peci_get_temp(CPU, &temp);
 	if (err) {
 		LOG_WRN("PECI CPU temp read failed: %d", err);
+		peci_slot_publish(false, temp_err_reason(err), 0);
 		return;
 	}
 
 	LOG_DBG("PECI CPU temp: %d C", temp);
+
+	if (temp < -327 || temp > 327) {
+		LOG_WRN("PECI CPU temp %d C out of range", temp);
+		peci_slot_publish(false, HWMON_STS_REASON_BAD_REPLY, 0);
+		return;
+	}
+
+	peci_slot_publish(true, HWMON_STS_REASON_OK, (int16_t)(temp * 100));
 }
 
-#endif /* DT_HAS_COMPAT_STATUS_OKAY(x86_peci_temp) vs CONFIG_PECI_OVER_ESPI_ENABLE */
+#endif /* sensor-model PECI node vs CONFIG_PECI_OVER_ESPI_ENABLE */
+
+#else
+
+/* No CPU temp on this build (e.g. eSPI host-temp mode with only the PCH) */
+int peci_temp_init(void)
+{
+	return 0;
+}
+
+void peci_temp_update(void)
+{
+}
 
 #endif /* DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_peci_temp_sensor) */
+
+/*
+ * PCH temperature, from the sensor device board-pch-temp-sensor points at
+ * (e.g. "silicom,espi-host-temp-pch", drivers/espi_host_temp.c), into a
+ * mon[] entry. Like PECI it only answers in S0, so it is gated the same way
+ * rather than probe_sensor()'d at init.
+ */
+#if DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_pch_temp_sensor)
+
+#define PCH_TEMP_NODE DT_PHANDLE(BOARD_SENSORS_NODE, board_pch_temp_sensor)
+
+/*
+ * hwmon_sram slot: mon[15] (EMI offset 0x2e0), which belongs to ADC channel
+ * 15, unused on this board. Written as a signed temp slot, the same format
+ * as the CPU PECI slot. Keep in sync with app/lom_mgmt/hwmon_sens_cadiz.c.
+ */
+#define HWMON_PCH_TEMP_MON_IDX 15
+BUILD_ASSERT(HWMON_PCH_TEMP_MON_IDX < ARRAY_SIZE(((struct hwmon_sram *)0)->mon));
+
+static const struct device *pch_temp_dev = DEVICE_DT_GET(PCH_TEMP_NODE);
+
+int pch_temp_init(void)
+{
+	if (!device_is_ready(pch_temp_dev)) {
+		LOG_WRN("board-pch-temp-sensor (%s): device not ready",
+			pch_temp_dev->name);
+		return -ENODEV;
+	}
+
+	return 0;
+}
+
+/* mon[15] as a signed temp slot; no threshold from this sensor, so no crit */
+static void pch_slot_publish(bool valid, uint8_t reason, int16_t temp)
+{
+	temp_slot_publish(&hwmon_data->mon[HWMON_PCH_TEMP_MON_IDX], valid,
+			  reason, temp, HWMON_TEMP_NONE);
+}
+
+void pch_temp_update(void)
+{
+	struct sensor_value temp;
+	int16_t centi;
+	int err;
+
+	if (hwmon_data == NULL) {
+		return; // espi emi not configured yet
+	}
+
+#if DT_NODE_HAS_PROP(PCH_TEMP_NODE, power_domain)
+	err = pm_device_runtime_get(pch_temp_dev);
+	if (err == -EAGAIN) {
+		LOG_DBG("PCH temp skipped, host power off");
+		pch_slot_publish(false, HWMON_STS_REASON_HOST_OFF, 0);
+		return;
+	} else if (err) {
+		LOG_WRN("PCH temp resume failed: %d", err);
+		pch_slot_publish(false, HWMON_STS_REASON_BUS_ERROR, 0);
+		return;
+	}
+#else
+	if (pwrseq_system_state() != SYSTEM_S0_STATE) {
+		pch_slot_publish(false, HWMON_STS_REASON_HOST_OFF, 0);
+		return;
+	}
+#endif
+
+	err = sensor_sample_fetch_chan(pch_temp_dev, SENSOR_CHAN_DIE_TEMP);
+	if (!err)
+		err = sensor_channel_get(pch_temp_dev, SENSOR_CHAN_DIE_TEMP, &temp);
+	(void)pm_device_runtime_put(pch_temp_dev);
+	if (err) {
+		LOG_WRN("PCH temp read failed: %d", err);
+		pch_slot_publish(false, temp_err_reason(err), 0);
+		return;
+	}
+	LOG_DBG("PCH temp: %d.%03d C", temp.val1, temp.val2);
+
+	if (!temp_to_centi(&temp, &centi)) {
+		LOG_WRN("PCH temp %d C out of range", temp.val1);
+		pch_slot_publish(false, HWMON_STS_REASON_BAD_REPLY, 0);
+		return;
+	}
+
+	pch_slot_publish(true, HWMON_STS_REASON_OK, centi);
+}
+
+#else
+
+int pch_temp_init(void)
+{
+	return 0;
+}
+
+void pch_temp_update(void)
+{
+}
+
+#endif /* DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_pch_temp_sensor) */
 
 static const struct device *fan_dev[] = {
         DEVICE_DT_GET(DT_ALIAS(fan0)),
@@ -645,11 +813,17 @@ static void init_hwmon_data(const struct device *dev, struct espi_callback *cb,
 				ret = espi_read_lpc_request(espi_dev, EMI1_GET_SHARED_MEMORY, &hwmon_d);
 				if (ret != 0)
 					LOG_INF("Error %d returned from read_lpc_request", ret);
-#if DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_peci_temp_sensor) && \
-	DT_HAS_COMPAT_STATUS_OKAY(x86_peci_temp)
+#if DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_peci_temp_sensor)
 				/* Readers must never see the zeroed PECI slot */
 				if (hwmon_d != 0) {
-					peci_slot_setup(&((struct hwmon_sram *)hwmon_d)->peci_sdata);
+					temp_slot_setup(&((struct hwmon_sram *)hwmon_d)->peci_sdata);
+					barrier_dmem_fence_full();
+				}
+#endif
+#if DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_pch_temp_sensor)
+				/* Same for the PCH slot */
+				if (hwmon_d != 0) {
+					temp_slot_setup(&((struct hwmon_sram *)hwmon_d)->mon[HWMON_PCH_TEMP_MON_IDX]);
 					barrier_dmem_fence_full();
 				}
 #endif
@@ -668,9 +842,8 @@ int sensors_init()
 	thermal_sensors_init();
 	voltage_monitor_init();
 	current_sense_init();
-#if DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_peci_temp_sensor)
 	peci_temp_init();
-#endif
+	pch_temp_init();
 
 	return 0;
 }
@@ -681,7 +854,6 @@ void sensors_update()
 	thermal_sensors_update();
 	current_sense_update();
 	fan_update();
-#if DT_NODE_HAS_PROP(BOARD_SENSORS_NODE, board_peci_temp_sensor)
 	peci_temp_update();
-#endif
+	pch_temp_update();
 }

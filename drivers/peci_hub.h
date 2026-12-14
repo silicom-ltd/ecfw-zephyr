@@ -54,6 +54,18 @@ int peci_get_temp(enum peci_devices dev, int *temperature);
 int peci_get_tjmax(enum peci_devices dev, uint8_t *tjmax);
 
 /**
+ * @brief Get the raw GetTemp() reply and TjMax.
+ * Unlike peci_get_temp(), leaves the reply uninterpreted: a 16-bit two's
+ * complement offset from TjMax in 1/64 C (0x0000 = at TjMax, positive =
+ * above it), or an error code 0x8000-0x81FF.
+ * @param *raw GetTemp() reply word.
+ * @param *tjmax TjMax in C (read once, then cached; 60-130 C only).
+ * @retval 0 on success, -ENODEV if TjMax isn't available yet, or another
+ *	   failure code on a transfer error.
+ */
+int peci_get_temp_raw(enum peci_devices dev, uint16_t *raw, uint8_t *tjmax);
+
+/**
  * @brief Read package config using peci.
  *
  * This function fetches package config using peci.
