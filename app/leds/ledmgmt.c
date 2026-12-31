@@ -189,6 +189,113 @@ void host_update_led_blink(uint8_t idx, uint16_t on, uint16_t off)
 #endif
 }
 
+#ifdef CONFIG_BOARD_MEC172X_ADL_N_CADIZ
+/*
+ * Cadiz power LED (LED 0) boot status
+ *
+ *   EC running, host not in S0           solid orange (EC sign of life only)
+ *   S0, ACPI not enabled yet             blinking blue
+ *   S0, BIOS sent SMCHOST_ENABLE_ACPI    solid blue
+ *   S0, host claimed the LED             host's setting (BIOS ASL: green)
+ *
+ * BIOS sends SMCHOST_ENABLE_ACPI (0xAA) at the end of POST, before it starts
+ * the OS loader, and SMCHOST_DISABLE_ACPI (0xAB) at the start of each POST.
+ * The host claims the LED with SMCHOST_UPDATE_LED_SET_OWNER (0x1E), then sets
+ * it with SMCHOST_UPDATE_LED_COLOR/BRIGHTNESS (0x1B/0x1C).
+ */
+#define PWR_LED_IDX		0
+#define PWR_LED_ORANGE		0xFF7F00
+#define PWR_LED_BLUE		0x0000FF
+#define PWR_LED_ORANGE_LEVEL	100
+#define PWR_LED_BLUE_LEVEL	255	/* same as the BIOS ASL sets */
+#define PWR_LED_BLINK_HALF_MS	500
+
+/* What the EC last wrote to the LED. Valid only while the EC drives it. */
+static bool pwr_led_painted;
+static uint32_t pwr_led_color;
+static uint8_t pwr_led_level;
+
+/* Host slept in S3: the OS resumes and does not set the LED up again */
+static bool pwr_led_s3_resume;
+
+static void pwr_led_paint(uint32_t rgb, uint8_t level)
+{
+	uint8_t color[3] = { rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF };
+
+	if (pwr_led_painted && rgb == pwr_led_color && level == pwr_led_level) {
+		return;
+	}
+
+	/* On failure, try again on the next pass */
+	pwr_led_painted = !led_color_set(PWR_LED_IDX, color) &&
+			  !led_brightness_set(PWR_LED_IDX, level);
+	pwr_led_color = rgb;
+	pwr_led_level = level;
+}
+
+static bool pwr_led_is_host_driven(void)
+{
+	return pwrseq_system_state() == SYSTEM_S0_STATE &&
+	       is_system_in_acpi_mode() && led_tbl[PWR_LED_IDX].owned;
+}
+
+static void manage_local_leds(void)
+{
+	static int64_t blink_start;
+	static bool blinking;
+	struct led_dev *led = &led_tbl[PWR_LED_IDX];
+	enum system_power_state state = pwrseq_system_state();
+
+	if (state != SYSTEM_S0_STATE) {
+		pwr_led_s3_resume = (state == SYSTEM_S3_STATE);
+		blinking = false;
+		pwr_led_paint(PWR_LED_ORANGE, PWR_LED_ORANGE_LEVEL);
+		return;
+	}
+
+	if (!is_system_in_acpi_mode()) {
+		/* New boot: the previous OS's claim on the LED is stale */
+		if (!pwr_led_s3_resume) {
+			led->owned = 0;
+			led->on = 0;
+			led->off = 0;
+			led->update_color = 0;
+			led->update_brightness = 0;
+			led->update_blink = 0;
+		}
+
+		if (!blinking) {
+			blinking = true;
+			blink_start = k_uptime_get();
+		}
+		/* Starts with the on phase */
+		bool on = !(((k_uptime_get() - blink_start) /
+			     PWR_LED_BLINK_HALF_MS) & 1);
+
+		pwr_led_paint(PWR_LED_BLUE, on ? PWR_LED_BLUE_LEVEL : 0);
+		return;
+	}
+	blinking = false;
+
+	if (!pwr_led_is_host_driven()) {
+		pwr_led_paint(PWR_LED_BLUE, PWR_LED_BLUE_LEVEL);
+		return;
+	}
+
+	/* Host drives the LED from here, see manage_leds() */
+	if (pwr_led_s3_resume) {
+		/* Put back what the OS had set before S3 */
+		led->update_color = 1;
+		led->update_blink = (led->on != 0);
+		pwr_led_s3_resume = false;
+#ifndef CONFIG_SMCHOST_EVENT_DRIVEN_TASK
+		led_update = 1;
+#endif
+	}
+	pwr_led_painted = false;
+}
+#endif /* CONFIG_BOARD_MEC172X_ADL_N_CADIZ */
+
 static void manage_leds(void)
 {
 	/* 
@@ -203,6 +310,11 @@ static void manage_leds(void)
 		led_update = 0;
 #endif
 		for (uint8_t idx = 0; idx < max_led_dev; idx++) {
+#ifdef CONFIG_BOARD_MEC172X_ADL_N_CADIZ
+			if (idx == PWR_LED_IDX && !pwr_led_is_host_driven()) {
+				continue;
+			}
+#endif
 			if (led_tbl[idx].update_color) {
 				uint8_t color[3];
 				color[0] = (led_tbl[idx].color) >> 16;
@@ -227,6 +339,11 @@ static void manage_leds(void)
 #endif
 #if 1
 	for (uint8_t idx = 0; idx < max_led_dev; idx++) {
+#ifdef CONFIG_BOARD_MEC172X_ADL_N_CADIZ
+		if (idx == PWR_LED_IDX && !pwr_led_is_host_driven()) {
+			continue;
+		}
+#endif
 		if (!led_tbl[idx].on || led_tbl[idx].update_brightness) { // don't change brightness of a blinker
 			led_brightness_set(idx, led_tbl[idx].brightness);
 			led_tbl[idx].update_brightness = 0;
@@ -240,6 +357,7 @@ static void manage_leds(void)
 #endif
 }
 
+#if !defined(CONFIG_BOARD_MEC172X_ADL_N_CADIZ) || defined(CONFIG_LED_MANAGEMENT_POST)
 static int color_table[] = {
 #if 0
 	0x9D5FB0, /* magenta-ish */
@@ -252,7 +370,9 @@ static int color_table[] = {
 #endif
 	0xFF7F00, /* amber */
 };
+#endif
 
+#ifndef CONFIG_BOARD_MEC172X_ADL_N_CADIZ
 static void manage_local_leds(void)
 {
 	static uint16_t level = 0;
@@ -297,6 +417,7 @@ static void manage_local_leds(void)
 		loops = 0;
 	}
 }
+#endif /* !CONFIG_BOARD_MEC172X_ADL_N_CADIZ */
 
 void ledmgmt_thread(void *p1, void *p2, void *p3)
 {
