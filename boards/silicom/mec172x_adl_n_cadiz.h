@@ -43,7 +43,7 @@ extern uint8_t platformskutype;
 #define PM_UC_PG3_ENTRY			EC_GPIO_034 // XXX
 #define GPIO_HOST_UC_2			EC_GPIO_036
 
-#define EXPA_SLOT_SBY_PWREN		EC_GPIO_040 //
+#define EXPA_SLOT_MAIN_PWREN		EC_GPIO_040 // schematic
 #define CATERR_EC_N			EC_GPIO_041
 #define H_PECI				EC_GPIO_042 //
 #define SYS_PWROK			EC_GPIO_043 // XXX
@@ -71,7 +71,7 @@ extern uint8_t platformskutype;
 #define WAKE_SCI			SCM_WAKE_SCI_N
 #define DNX_FORCE_RELOAD_EC		EC_GPIO_115
 
-#define EXP_SLOT_SBY_PWREN		EC_GPIO_120 //
+#define EXPA_SLOT_SBY_PWREN		EC_GPIO_120 // schematic
 #define EXP_POWER_MODE			EC_GPIO_121 //
 #define EXP_CONN_ID_0			EC_GPIO_122 //
 #define EXP_CONN_ID_1			EC_GPIO_123 //
@@ -112,7 +112,7 @@ extern uint8_t platformskutype;
 #define SLOT0_SSD_PWRDIS		EC_GPIO_243 //
 #define USB012_PWREN			EC_GPIO_244
 #define PM_USB3A_T_PWR_EN		EC_GPIO_245 //
-#define EXPB_SLOT1_MAIN_PWREN		EC_GPIO_246
+#define EXPB_SLOT_MAIN_PWREN		EC_GPIO_246 // schematic
 
 #define EC_IGNITION_IN			EC_GPIO_254 //
 #define EXPB_SLOT_SBY_PWREN		EC_GPIO_255
@@ -149,5 +149,14 @@ extern uint8_t platformskutype;
  * LSB byte represent Minor version
  */
 #define USB_PD_VERSION 0x0200
+
+/**
+ * @brief Apply expansion slot power for host power-on.
+ *
+ * Called from power_on() once the platform rails are up. Sets each slot's
+ * SBY_PWREN to card present and MAIN_PWREN to card present && SLP_S3_N.
+ * MAIN_PWREN is forced low again by board_suspend() (mecc172x_cfg_sus).
+ */
+void board_exp_slot_power_on(void);
 
 #endif /* __ADL_N_CADIZ_MEC172X_H__ */

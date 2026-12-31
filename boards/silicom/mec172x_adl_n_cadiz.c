@@ -68,7 +68,6 @@ struct gpio_ec_config mecc172x_cfg[] = {
 	{ PM_UC_PG3_ENTRY,	GPIO_INPUT },
 	{ GPIO_HOST_UC_2,	GPIO_INPUT },
 
-	{ EXPA_SLOT_SBY_PWREN,	GPIO_OUTPUT_HIGH },
 	{ CATERR_EC_N,		GPIO_INPUT | GPIO_ACTIVE_LOW },
 	{ SYS_PWROK,		GPIO_OUTPUT_LOW },
 
@@ -91,7 +90,7 @@ struct gpio_ec_config mecc172x_cfg[] = {
 	{ SCM_WAKE_SCI_N,	GPIO_INPUT },
 	{ DNX_FORCE_RELOAD_EC,	GPIO_INPUT },
 
-	{ EXP_SLOT_SBY_PWREN,	GPIO_OUTPUT_HIGH },
+	/* EXPA/EXPB slot PWRENs: exp_slot_power_init(), not this table */
 	{ EXP_POWER_MODE,	GPIO_INPUT },
 	{ EXP_CONN_ID_0,	GPIO_INPUT },
 	{ EXP_CONN_ID_1,	GPIO_INPUT },
@@ -129,16 +128,21 @@ struct gpio_ec_config mecc172x_cfg[] = {
 	{ SLOT0_SSD_PWRDIS,	GPIO_OUTPUT_HIGH },
 	{ USB012_PWREN,		GPIO_OUTPUT_HIGH },
 	{ PM_USB3A_T_PWR_EN,	GPIO_OUTPUT_HIGH },
-	{ EXPB_SLOT1_MAIN_PWREN,GPIO_OUTPUT_HIGH },
 
 	{ EC_IGNITION_IN,	GPIO_INPUT },
-	{ EXPB_SLOT_SBY_PWREN,	GPIO_OUTPUT_HIGH },
 };
 
 struct gpio_ec_config mecc172x_vci_cfg[] = {
 };
 
+/* Applied by board_suspend() on power_off() and suspend(): slot main power
+ * goes off with the host. SBY_PWREN is left as is (it follows presence only).
+ */
 struct gpio_ec_config mecc172x_cfg_sus[] =  {
+#ifdef EXPA_SLOT_MAIN_PWREN
+	{ EXPA_SLOT_MAIN_PWREN,	GPIO_OUTPUT_LOW },
+#endif
+	{ EXPB_SLOT_MAIN_PWREN,	GPIO_OUTPUT_LOW },
 };
 
 struct gpio_ec_config mecc172x_cfg_res[] =  {
@@ -872,6 +876,129 @@ void board_post(void)
 
 #endif
 #endif /* BOARD_POST */
+
+/*
+ * Expansion slot power (pins per the schematic)
+ *
+ *   EXPx_SLOT_SBY_PWREN  = (EXPx_CARD_PRSNT_N == 0)
+ *   EXPx_SLOT_MAIN_PWREN = (EXPx_CARD_PRSNT_N == 0) ? SLP_S3_N : 0
+ *
+ * SLP_S3_N is the physical pin (GPIO220), not the eSPI virtual wire.
+ * The pattern follows Maestro's switch card power: off until the host
+ * powers on, set in power_on() once the rails are up, off again through
+ * board_suspend(). Presence is sampled at EC boot and on each host
+ * power-on; it is not tracked while the host runs.
+ *
+ * A slot without EXPx_SLOT_MAIN_PWREN in the board header gets SBY only.
+ */
+struct exp_slot {
+	const char *name;
+	uint32_t prsnt_n;
+	uint32_t sby_pwren;
+	uint32_t main_pwren;
+	bool has_main;
+};
+
+static const struct exp_slot exp_slots[] = {
+	{
+		.name = "EXPA",
+		.prsnt_n = EXPA_CARD_PRSNT_N,
+		.sby_pwren = EXPA_SLOT_SBY_PWREN,
+#ifdef EXPA_SLOT_MAIN_PWREN
+		.main_pwren = EXPA_SLOT_MAIN_PWREN,
+		.has_main = true,
+#endif
+	},
+	{
+		.name = "EXPB",
+		.prsnt_n = EXPB_CARD_PRSNT_N,
+		.sby_pwren = EXPB_SLOT_SBY_PWREN,
+		.main_pwren = EXPB_SLOT_MAIN_PWREN,
+		.has_main = true,
+	},
+};
+
+/* A failed read counts as no card, so the slot stays unpowered */
+static bool exp_slot_card_present(const struct exp_slot *slot)
+{
+	int level = gpio_read_pin(slot->prsnt_n);
+
+	if (level < 0) {
+		LOG_ERR("%s: PRSNT_N read failed: %d", slot->name, level);
+		return false;
+	}
+
+	return level == 0;
+}
+
+static bool slp_s3_n_high(void)
+{
+	int level = gpio_read_pin(SLP_S3_N);
+
+	if (level < 0) {
+		LOG_ERR("SLP_S3_N read failed: %d", level);
+		return false;
+	}
+
+	return level == 1;
+}
+
+static inline gpio_flags_t exp_slot_out(bool on)
+{
+	return on ? GPIO_OUTPUT_HIGH : GPIO_OUTPUT_LOW;
+}
+
+/*
+ * EC boot: configure the PWRENs straight to their computed level (they are
+ * not in mecc172x_cfg[], so they never step low then high). Normally the
+ * host is in G3/S5 here and main power stays off. If the EC was reset with
+ * the host in S0, SLP_S3_N is high and main power stays on.
+ */
+static void exp_slot_power_init(void)
+{
+	bool s3_n = slp_s3_n_high();
+
+	for (size_t i = 0; i < ARRAY_SIZE(exp_slots); i++) {
+		const struct exp_slot *slot = &exp_slots[i];
+		bool present = exp_slot_card_present(slot);
+		bool main_on = present && s3_n;
+
+		gpio_configure_pin(slot->sby_pwren, exp_slot_out(present));
+		if (slot->has_main) {
+			gpio_configure_pin(slot->main_pwren, exp_slot_out(main_on));
+		}
+
+		LOG_INF("%s: card %s, SBY %d, MAIN %s", slot->name,
+			present ? "present" : "absent", present,
+			slot->has_main ? (main_on ? "1" : "0") : "n/a");
+	}
+}
+
+void board_exp_slot_power_on(void)
+{
+	bool s3_n = slp_s3_n_high();
+
+	if (!s3_n) {
+		/* power_on() saw the SLP_S3 virtual wire high already */
+		LOG_WRN("SLP_S3_N pin low at host power-on: slot main power stays off");
+	}
+
+	for (size_t i = 0; i < ARRAY_SIZE(exp_slots); i++) {
+		const struct exp_slot *slot = &exp_slots[i];
+		bool present = exp_slot_card_present(slot);
+
+		gpio_write_pin(slot->sby_pwren, present);
+		if (slot->has_main) {
+			gpio_write_pin(slot->main_pwren, present && s3_n);
+		}
+
+		LOG_INF("%s: card %s, slot power %s", slot->name,
+			present ? "present" : "absent",
+			(present && s3_n && slot->has_main) ? "SBY+MAIN" :
+			present ? "SBY" : "off");
+	}
+}
+
 #define ZEPHYR_USER DT_PATH(zephyr_user)
 PINCTRL_DT_DEFINE(ZEPHYR_USER);
 static const struct pinctrl_dev_config *zephyr_user = PINCTRL_DT_DEV_CONFIG_GET(ZEPHYR_USER);
@@ -909,6 +1036,9 @@ int board_init(void)
 		LOG_ERR("%s: %d", __func__, ret);
 		return ret;
 	}
+
+	/* After mecc172x_cfg: needs PRSNT_N and SLP_S3_N as inputs */
+	exp_slot_power_init();
 
 	ret = gpio_configure_array(mecc172x_cfg_host, ARRAY_SIZE(mecc172x_cfg_host));
 	if (ret) {

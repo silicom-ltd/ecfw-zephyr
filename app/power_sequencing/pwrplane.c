@@ -930,6 +930,13 @@ static int power_on(void)
 	LOG_DBG("ALL_SYS_PWRGD is HIGH");
 	k_busy_wait(VR_ON_RAMP_DELAY_US);
 
+#ifdef CONFIG_BOARD_MEC172X_ADL_N_CADIZ
+	/* Expansion slot power before PCH_PWROK (as on Maestro), leaving
+	 * the >= 100 ms PCIe power-valid time before PLTRST deasserts.
+	 */
+	board_exp_slot_power_on();
+#endif
+
 #if defined(CONFIG_BOARD_MEC172X_AZBEACH) || defined(CONFIG_BOARD_MEC172X_ADL_N) || \
 	defined(CONFIG_BOARD_MEC172X_ADL_N_CADIZ)
 	LOG_DBG("Set PS_ON_UC");
